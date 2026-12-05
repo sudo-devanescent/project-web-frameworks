@@ -26,6 +26,8 @@ kls_database.db
 # Logs de errores de la máquina virtual de Java (JVM)
 hs_err_pid*
 replay_pid*
+# Plantilla boilerplate de Spring Initializr
+HELP.md
 
 # =====================================================================
 # 3. ENTORNO, CREDENCIALES Y SECRETOS (SPRING BOOT)

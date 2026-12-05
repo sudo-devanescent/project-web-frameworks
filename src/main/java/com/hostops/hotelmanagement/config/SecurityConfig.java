@@ -44,6 +44,7 @@ public class SecurityConfig {
 						.requestMatchers("/", "/error", "/favicon.ico",
 								"/css/**", "/js/**").permitAll()
 						.requestMatchers("/api/auth/csrf", "/api/auth/login").permitAll()
+						.requestMatchers("/actuator/health").permitAll()
 						.requestMatchers("/api/roles/**", "/api/usuarios/**")
 								.hasRole("ADMINISTRADOR")
 						.requestMatchers(HttpMethod.POST, "/api/canales")
@@ -63,7 +64,7 @@ public class SecurityConfig {
 						.requestMatchers(HttpMethod.POST, "/api/pagos/*/compensacion")
 								.hasRole("ADMINISTRADOR")
 						.requestMatchers("/api/**").authenticated()
-						.anyRequest().permitAll())
+						.anyRequest().denyAll())
 				.formLogin(AbstractHttpConfigurer::disable)
 				.httpBasic(AbstractHttpConfigurer::disable)
 				.logout(AbstractHttpConfigurer::disable)

@@ -1,11 +1,13 @@
 package com.hostops.hotelmanagement.services;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Objects;
 
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Sort;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -31,6 +33,8 @@ import jakarta.persistence.EntityManager;
 public class UsuarioService {
 
 	private static final String ROL_ADMINISTRADOR = "administrador";
+	private static final int LONGITUD_MINIMA_CONTRASENA = 8;
+	private static final int LONGITUD_MAXIMA_HASH_BYTES = 72;
 
 	private final UsuarioRepository usuarioRepository;
 	private final RolRepository rolRepository;
@@ -38,16 +42,19 @@ public class UsuarioService {
 	private final TraductorErroresIntegridad traductor;
 	private final ApplicationEventPublisher eventPublisher;
 	private final EntityManager entityManager;
+	private final PasswordEncoder passwordEncoder;
 
 	public UsuarioService(UsuarioRepository usuarioRepository, RolRepository rolRepository,
 			ReservaRepository reservaRepository, TraductorErroresIntegridad traductor,
-			ApplicationEventPublisher eventPublisher, EntityManager entityManager) {
+			ApplicationEventPublisher eventPublisher, EntityManager entityManager,
+			PasswordEncoder passwordEncoder) {
 		this.usuarioRepository = usuarioRepository;
 		this.rolRepository = rolRepository;
 		this.reservaRepository = reservaRepository;
 		this.traductor = traductor;
 		this.eventPublisher = eventPublisher;
 		this.entityManager = entityManager;
+		this.passwordEncoder = passwordEncoder;
 	}
 
 	public List<UsuarioDto> listar() {
@@ -64,7 +71,8 @@ public class UsuarioService {
 
 	@Transactional(isolation = Isolation.READ_COMMITTED)
 	public UsuarioDto crear(UsuarioComando comando) {
-		validarComando(comando, true);
+		validarComando(comando);
+		String hashContrasena = codificarContrasena(comando.contrasena(), true);
 		Rol rol = obtenerRol(comando.idRol());
 		String nombreUsuario = comando.nombreUsuario().trim();
 		String correo = comando.correo().trim();
@@ -80,7 +88,7 @@ public class UsuarioService {
 		usuario.setNombreUsuario(nombreUsuario);
 		usuario.setNombreCompleto(comando.nombreCompleto().trim());
 		usuario.setCorreo(correo);
-		usuario.setContrasenaHash(comando.contrasenaHash());
+		usuario.setContrasenaHash(hashContrasena);
 		usuario.setActivo(comando.activo());
 		try {
 			Usuario guardado = usuarioRepository.saveAndFlush(usuario);
@@ -96,7 +104,8 @@ public class UsuarioService {
 		bloquearAdministradoresActivos();
 		Usuario usuario = usuarioRepository.findByIdForUpdate(idUsuario)
 				.orElseThrow(() -> new RecursoNoEncontradoException("No existe el usuario indicado."));
-		validarComando(comando, false);
+		validarComando(comando);
+		String hashNuevo = codificarContrasena(comando.contrasena(), false);
 		Rol rol = obtenerRol(comando.idRol());
 		String nombreUsuario = comando.nombreUsuario().trim();
 		String correo = comando.correo().trim();
@@ -122,13 +131,12 @@ public class UsuarioService {
 		usuario.setNombreUsuario(nombreUsuario);
 		usuario.setNombreCompleto(comando.nombreCompleto().trim());
 		usuario.setCorreo(correo);
-		if (comando.contrasenaHash() != null && !comando.contrasenaHash().isBlank()) {
-			usuario.setContrasenaHash(comando.contrasenaHash());
+		if (hashNuevo != null) {
+			usuario.setContrasenaHash(hashNuevo);
 		}
 		usuario.setActivo(activo);
-		boolean contrasenaCambiada = comando.contrasenaHash() != null
-				&& !comando.contrasenaHash().isBlank()
-				&& !Objects.equals(hashAnterior, comando.contrasenaHash());
+		boolean contrasenaCambiada = hashNuevo != null
+				&& !Objects.equals(hashAnterior, hashNuevo);
 		boolean debeRevocar = !Objects.equals(idRolAnterior, rol.getIdRol())
 				|| contrasenaCambiada
 				|| (!Boolean.TRUE.equals(activo) && !Objects.equals(activoAnterior, activo));
@@ -211,7 +219,7 @@ public class UsuarioService {
 		return rol != null && ROL_ADMINISTRADOR.equalsIgnoreCase(rol.getNombre());
 	}
 
-	private void validarComando(UsuarioComando comando, boolean creacion) {
+	private void validarComando(UsuarioComando comando) {
 		if (comando == null) {
 			throw new DatosInvalidosException("Los datos del usuario son obligatorios.");
 		}
@@ -221,14 +229,37 @@ public class UsuarioService {
 		validarTextoObligatorio(comando.nombreUsuario(), "El nombre de usuario es obligatorio.", 50);
 		validarTextoObligatorio(comando.nombreCompleto(), "El nombre completo es obligatorio.", 120);
 		validarTextoObligatorio(comando.correo(), "El correo es obligatorio.", 120);
-		if (creacion) {
-			validarTextoObligatorio(comando.contrasenaHash(),
-					"El hash de la contraseña es obligatorio.", 255);
-		} else if (comando.contrasenaHash() != null
-				&& comando.contrasenaHash().trim().length() > 255) {
-			throw new DatosInvalidosException(
-					"El hash de la contraseña no puede superar 255 caracteres.");
+	}
+
+	/**
+	 * Valida la contraseña en texto plano y devuelve su hash BCrypt.
+	 *
+	 * @param contrasena  contraseña en claro; {@code null} o en blanco significa
+	 *                    no cambiar la contraseña sólo si no es obligatoria
+	 * @param obligatoria {@code true} en creación: la ausencia es un error
+	 * @return hash BCrypt, o {@code null} si la contraseña es opcional y no se
+	 *         envía
+	 * @throws DatosInvalidosException si falta siendo obligatoria o viola
+	 *                                 longitud/máximo de bytes UTF-8 (límite de
+	 *                                 BCrypt)
+	 */
+	private String codificarContrasena(String contrasena, boolean obligatoria) {
+		if (contrasena == null || contrasena.isBlank()) {
+			if (obligatoria) {
+				throw new DatosInvalidosException("La contraseña es obligatoria.");
+			}
+			return null;
 		}
+		if (contrasena.length() < LONGITUD_MINIMA_CONTRASENA) {
+			throw new DatosInvalidosException(
+					"La contraseña debe tener al menos " + LONGITUD_MINIMA_CONTRASENA
+							+ " caracteres.");
+		}
+		if (contrasena.getBytes(StandardCharsets.UTF_8).length > LONGITUD_MAXIMA_HASH_BYTES) {
+			throw new DatosInvalidosException(
+					"La contraseña no puede superar 72 bytes en UTF-8.");
+		}
+		return passwordEncoder.encode(contrasena);
 	}
 
 	private void validarTextoObligatorio(String valor, String mensaje, int longitudMaxima) {

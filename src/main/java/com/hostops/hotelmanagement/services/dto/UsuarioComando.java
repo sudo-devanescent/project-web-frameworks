@@ -5,6 +5,6 @@ public record UsuarioComando(
 		String nombreUsuario,
 		String nombreCompleto,
 		String correo,
-		String contrasenaHash,
+		String contrasena,
 		Boolean activo) {
 }

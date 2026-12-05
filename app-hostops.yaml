@@ -1,0 +1,68 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: hostops
+  labels:
+    app: hostops
+spec:
+  restartPolicy: Always
+  containers:
+    # ---------- Aplicación Spring Boot ----------
+    - name: app
+      image: localhost/hostops-app:latest
+      imagePullPolicy: Never          # se construye localmente con podman build
+      # Espera a que PostgreSQL acepte conexiones TCP (durante la inicialización
+      # solo escucha por socket Unix) y luego arranca la aplicación.
+      command: ["/bin/bash", "-c"]
+      args:
+        - |
+          until (exec 3<>/dev/tcp/127.0.0.1/5432) 2>/dev/null; do
+            echo "Esperando a PostgreSQL..."; sleep 2
+          done
+          exec java -jar /app/app.jar
+      env:
+        # Contenedores del mismo Pod comparten red: la BD está en localhost
+        - name: DB_URL
+          value: jdbc:postgresql://localhost:5432/hostops
+        - name: DB_USER
+          value: hostops
+        - name: DB_PASSWORD
+          value: CambiaEstaClave2026
+      ports:
+        - containerPort: 8080
+          hostPort: 8080
+
+    # ---------- PostgreSQL 17 ----------
+    - name: postgres
+      image: docker.io/library/postgres:17
+      imagePullPolicy: IfNotPresent
+      env:
+        - name: POSTGRES_DB
+          value: hostops
+        - name: POSTGRES_USER
+          value: hostops
+        - name: POSTGRES_PASSWORD
+          value: CambiaEstaClave2026   # debe coincidir con DB_PASSWORD
+      ports:
+        - containerPort: 5432
+      livenessProbe:
+        exec:
+          command: ["pg_isready", "-U", "hostops", "-d", "hostops"]
+        initialDelaySeconds: 20
+        periodSeconds: 10
+      volumeMounts:
+        - name: pgdata
+          mountPath: /var/lib/postgresql/data
+        - name: initdb
+          mountPath: /docker-entrypoint-initdb.d
+          readOnly: true
+
+  volumes:
+    - name: pgdata
+      persistentVolumeClaim:
+        claimName: hostops-pgdata
+    - name: initdb
+      hostPath:
+        path: ./db-init               # contiene 01_schema.sql y 02_seed.sql
+        type: Directory
+
